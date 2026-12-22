@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file. See
 [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.2.2](https://github.com/stenic/docmerge/compare/v1.2.1...v1.2.2) (2026-12-22)
+
+
+### Performance Improvements
+
+* **github:** fetch docs per repository and survive rate limits ([8bb1778](https://github.com/stenic/docmerge/commit/8bb1778e09f8fd2fcf0c4510bb2d912f1f78af57))
+
 ## [1.2.1](https://github.com/stenic/docmerge/compare/v1.2.0...v1.2.1) (2024-09-27)
 
 
