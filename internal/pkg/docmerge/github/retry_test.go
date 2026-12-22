@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	ghapi "github.com/google/go-github/v49/github"
+	ghapi "github.com/google/go-github/v93/github"
 )
 
 func errorResponse(status int, message string, header map[string]string) error {
@@ -67,12 +68,44 @@ func TestRetry(t *testing.T) {
 	}
 }
 
+func newTestAdapter(t *testing.T, srv *httptest.Server) github {
+	t.Helper()
+	baseURL := srv.URL + "/"
+	client, err := ghapi.NewClient(ghapi.WithURLs(&baseURL, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return github{client: client, context: context.Background()}
+}
+
+func TestDownloadFileFollowsLFSPointer(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/media" {
+			fmt.Fprint(w, "image")
+			return
+		}
+		pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 5\n"
+		fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":%q,"download_url":"%s/media"}`,
+			base64.StdEncoding.EncodeToString([]byte(pointer)), srv.URL)
+	}))
+	defer srv.Close()
+
+	localPath := filepath.Join(t.TempDir(), "a.png")
+	if err := newTestAdapter(t, srv).DownloadFile("o", "r", "docs/a.png", localPath); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(localPath); string(b) != "image" {
+		t.Errorf("content = %q", b)
+	}
+}
+
 func TestDownloadFileRetriesThrottledDownload(t *testing.T) {
 	downloads := 0
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/raw" {
-			fmt.Fprintf(w, `[{"name":"a.md","download_url":"%s/raw"}]`, srv.URL)
+			fmt.Fprintf(w, `{"type":"file","encoding":"none","download_url":"%s/raw"}`, srv.URL)
 			return
 		}
 		if downloads++; downloads == 1 {
@@ -84,10 +117,8 @@ func TestDownloadFileRetriesThrottledDownload(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := ghapi.NewClient(nil)
-	client.BaseURL, _ = url.Parse(srv.URL + "/")
 	localPath := filepath.Join(t.TempDir(), "a.md")
-	if err := (github{client: client, context: context.Background()}).DownloadFile("o", "r", "docs/a.md", localPath); err != nil {
+	if err := newTestAdapter(t, srv).DownloadFile("o", "r", "docs/a.md", localPath); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(localPath); string(b) != "hello" {

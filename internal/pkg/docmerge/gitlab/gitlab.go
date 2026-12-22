@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/sirupsen/logrus"
-	glapi "github.com/xanzy/go-gitlab"
+	glapi "gitlab.com/gitlab-org/api/client-go/v2"
 )
 
 func New(token string) adapter.Adapter {
@@ -30,8 +30,8 @@ func (a gitlab) GetRepositories(owner string) chan string {
 	ch := make(chan string)
 
 	opts := &glapi.ListGroupProjectsOptions{
-		Simple:           glapi.Bool(true),
-		IncludeSubGroups: glapi.Bool(true),
+		Simple:           glapi.Ptr(true),
+		IncludeSubGroups: glapi.Ptr(true),
 	}
 
 	go func() {
@@ -66,7 +66,7 @@ func (a gitlab) GetFiles(owner, repo string) chan string {
 		defer close(ch)
 		topts := &glapi.ListTreeOptions{
 			// Path:        glapi.String(prefix),
-			Recursive:   glapi.Bool(true),
+			Recursive:   glapi.Ptr(true),
 			ListOptions: glapi.ListOptions{},
 		}
 		for {

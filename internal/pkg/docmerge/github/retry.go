@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	ghapi "github.com/google/go-github/v49/github"
+	ghapi "github.com/google/go-github/v93/github"
 	"github.com/sirupsen/logrus"
 )
 
