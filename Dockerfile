@@ -1,4 +1,4 @@
-FROM golang:1.19 as builder
+FROM golang:1.27 AS builder
 
 WORKDIR /workspace
 COPY go.* .

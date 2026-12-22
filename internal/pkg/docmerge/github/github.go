@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	ghapi "github.com/google/go-github/v49/github"
+	ghapi "github.com/google/go-github/v93/github"
 	"github.com/gregjones/httpcache"
 	"github.com/gregjones/httpcache/diskcache"
 	"github.com/sirupsen/logrus"
@@ -34,9 +34,19 @@ func New(token string) adapter.Adapter {
 	}
 	uncached := &http.Client{Transport: &oauth2.Transport{Source: source}}
 
+	client, err := ghapi.NewClient(ghapi.WithHTTPClient(cached))
+	if err != nil {
+		logrus.Fatal(err)
+	}
+	// Without this option, errors of archive links do not tell when to retry.
+	archiveClient, err := ghapi.NewClient(ghapi.WithHTTPClient(uncached), ghapi.WithRateLimitRedirectionalEndpoints())
+	if err != nil {
+		logrus.Fatal(err)
+	}
+
 	return github{
-		client:        ghapi.NewClient(cached),
-		archiveClient: ghapi.NewClient(uncached),
+		client:        client,
+		archiveClient: archiveClient,
 		context:       context.Background(),
 	}
 }
@@ -112,17 +122,52 @@ func (a github) GetFiles(owner, repo string) chan string {
 
 func (a github) DownloadFile(owner, repo, file, localPath string) error {
 	return retry("Downloading "+repo+"/"+file, time.Sleep, func() error {
-		content, resp, err := a.client.Repositories.DownloadContents(a.context, owner, repo, file, &ghapi.RepositoryContentGetOptions{})
+		content, meta, resp, err := a.client.Repositories.DownloadContentsWithMeta(a.context, owner, repo, file, &ghapi.RepositoryContentGetOptions{})
 		if err != nil {
 			return err
 		}
 		defer content.Close()
-		// DownloadContents does not check the status of the download itself.
+		// DownloadContentsWithMeta does not check the status of the download itself.
 		if err := ghapi.CheckResponse(resp.Response); err != nil {
 			return err
 		}
-		return writeFile(localPath, content)
+		buffered := bufio.NewReader(content)
+		if !isLFSPointer(buffered) {
+			return writeFile(localPath, buffered)
+		}
+		// The API returns the pointer, only the download link has the real file.
+		file, err := a.get(meta.GetDownloadURL())
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		return writeFile(localPath, file)
 	})
+}
+
+// isLFSPointer peeks at r, leaving its content to be read.
+func isLFSPointer(r *bufio.Reader) bool {
+	// A short read only means the content is smaller than the prefix.
+	head, _ := r.Peek(len(lfsPrefix))
+	return bytes.Equal(head, lfsPrefix)
+}
+
+// get opens a link provided by the API. Such links carry their own credentials,
+// so the token is not sent along.
+func (a github) get(link string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(a.context, http.MethodGet, link, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if err := ghapi.CheckResponse(resp); err != nil {
+		resp.Body.Close()
+		return nil, err
+	}
+	return resp.Body, nil
 }
 
 // DownloadFiles streams the repository tarball, which takes a single API call
@@ -143,30 +188,11 @@ func (a github) DownloadFiles(owner, repo string, files map[string]string) (map[
 }
 
 func (a github) openArchive(owner, repo string) (io.ReadCloser, error) {
-	link, linkResp, err := a.archiveClient.Repositories.GetArchiveLink(a.context, owner, repo, ghapi.Tarball, &ghapi.RepositoryContentGetOptions{}, true)
-	if err != nil {
-		// GetArchiveLink returns untyped errors, which hide rate limiting.
-		if linkResp != nil {
-			if typed := ghapi.CheckResponse(linkResp.Response); typed != nil {
-				return nil, typed
-			}
-		}
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(a.context, http.MethodGet, link.String(), nil)
+	link, _, err := a.archiveClient.Repositories.GetArchiveLink(a.context, owner, repo, ghapi.Tarball, &ghapi.RepositoryContentGetOptions{}, 1)
 	if err != nil {
 		return nil, err
 	}
-	// The link carries its own credentials, so the token is not sent along.
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if err := ghapi.CheckResponse(resp); err != nil {
-		resp.Body.Close()
-		return nil, err
-	}
-	return resp.Body, nil
+	return a.get(link.String())
 }
 
 // extract writes the requested files from a gzipped tarball and returns the
@@ -200,8 +226,7 @@ func extract(r io.Reader, files map[string]string) (map[string]bool, error) {
 		}
 
 		content := bufio.NewReader(tr)
-		// A short read only means the file is smaller than the prefix.
-		if head, _ := content.Peek(len(lfsPrefix)); bytes.Equal(head, lfsPrefix) {
+		if isLFSPointer(content) {
 			continue
 		}
 		if err := writeFile(localPath, content); err != nil {

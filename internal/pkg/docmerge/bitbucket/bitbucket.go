@@ -11,8 +11,12 @@ import (
 
 func New(token string) adapter.Adapter {
 	parts := strings.Split(token, ":")
+	client, err := bbapi.NewBasicAuth(parts[0], parts[1])
+	if err != nil {
+		logrus.Fatal(err)
+	}
 	return bitbucket{
-		client: bbapi.NewBasicAuth(parts[0], parts[1]),
+		client: client,
 	}
 }
 
